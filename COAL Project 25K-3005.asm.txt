@@ -1,0 +1,1272 @@
+; ==============================================================================
+;  SNAKE GAME  -  VERSION C  (Proposal features + ALL extras, NO SOUND)
+;  COAL Lab Project  |  MASM + Irvine32  |  Visual Studio 2022 (32-bit / x86)
+; ------------------------------------------------------------------------------
+;  FROM THE PROPOSAL : menu, instructions, bordered field, keyboard movement,
+;                      food + growth, score, collisions, game over, pause,
+;                      restart, speed increase, colours.
+;  EXTRAS (not in the proposal):
+;      * Health bar (100 HP) instead of instant death
+;      * 4 food types: normal, golden (timed), poison, heart
+;      * Levels (every 100 points) with more obstacle blocks each level
+;      * Easy / Medium / Hard choice and Solid / Wrap walls in the menu
+;      * Side panel (score, best, level, length, health, legend)
+;      * 3-2-1-GO countdown, best score for the session
+; ------------------------------------------------------------------------------
+;  OUTLINE TOPICS USED (for the viva):
+;      Data transfer / addressing / indexed addressing  -> arrays, tables
+;      Arithmetic, MUL / DIV                            -> level, speed, health bar
+;      Shift instructions (SHL)                         -> row*40 = (row<<5)+(row<<3)
+;      Boolean instructions (AND, XOR)                  -> direction wrap, mode toggle
+;      CMP + conditional jumps, loops                   -> everything
+;      Procedures, stack, PUSH/POP (USES)               -> every PROC
+;      INVOKE / PROC / PROTO / LOCAL (stack frames)     -> helper procedures
+;      String primitives (STOSB, MOVSB with REP)        -> clear grid, shift body
+;      Two-dimensional array                            -> the play grid
+; ==============================================================================
+
+INCLUDE Irvine32.inc
+
+; ------------------------------------------------------------------------------
+;  CONSTANTS
+; ------------------------------------------------------------------------------
+BOARD_W         = 40            ; play-field width  (cells)
+BOARD_H         = 20            ; play-field height (cells)
+ORG_X           = 2             ; screen column where the field starts
+ORG_Y           = 3             ; screen row    where the field starts
+PANEL_X         = ORG_X + BOARD_W + 4
+VAL_X           = PANEL_X + 9   ; column where panel values are printed
+MSG_ROW         = 20            ; panel row used for short messages
+MAX_LEN         = BOARD_W * BOARD_H
+START_X         = 20
+START_Y         = 10
+
+MAX_LEVEL       = 5
+SCORE_PER_LEVEL = 100
+MAX_HEALTH      = 100
+HIT_DAMAGE      = 25            ; wall / obstacle / own body
+POISON_DAMAGE   = 20
+HEAL_AMOUNT     = 30
+BONUS_LIFE      = 50            ; ticks a bonus item stays on the field
+BONUS_CHANCE    = 5             ; percent chance per tick that a bonus appears
+MIN_TICK        = 40            ; fastest speed (ms per move)
+
+; values stored in the grid (2D array)
+CELL_EMPTY      = 0
+CELL_OBS        = 1
+CELL_SNAKE      = 2
+CELL_FOOD       = 3
+CELL_GOLD       = 4
+CELL_POISON     = 5
+CELL_HEART      = 6
+
+; virtual-key codes returned by ReadKey in DX
+K_LEFT          = 25h
+K_UP            = 26h
+K_RIGHT         = 27h
+K_DOWN          = 28h
+
+; console colours
+C_BLACK         = 0
+C_BLUE          = 1
+C_GREEN         = 2
+C_CYAN          = 3
+C_RED           = 4
+C_MAGENTA       = 5
+C_BROWN         = 6
+C_LGRAY         = 7
+C_GRAY          = 8
+C_LBLUE         = 9
+C_LGREEN        = 10
+C_LCYAN         = 11
+C_LRED          = 12
+C_LMAGENTA      = 13
+C_YELLOW        = 14
+C_WHITE         = 15
+BOX_BLUE        = C_WHITE + C_BLUE * 16      ; white text on blue background
+BOX_RED         = C_WHITE + C_RED * 16       ; white text on red background
+
+; ------------------------------------------------------------------------------
+;  DATA
+; ------------------------------------------------------------------------------
+.data
+
+; ---- text -------------------------------------------------------------------
+strTitle    BYTE "S N A K E   G A M E",0
+strUnder    BYTE "===================",0
+strMenu1    BYTE "[1]  Start Game",0
+strMenu2    BYTE "[2]  Instructions",0
+strMenu3    BYTE "[3]  Difficulty :  ",0
+strMenu4    BYTE "[4]  Walls      :  ",0
+strMenu5    BYTE "[5]  Exit",0
+strBestLbl  BYTE "Best score this session : ",0
+strChoose   BYTE "Press 1 - 5 to choose",0
+strEasy     BYTE "EASY  ",0
+strMed      BYTE "MEDIUM",0
+strHard     BYTE "HARD  ",0
+strSolid    BYTE "SOLID",0
+strWrap     BYTE "WRAP ",0
+
+strHelpHdr  BYTE "HOW TO PLAY",0
+strHelp1    BYTE "Steer with the ARROW KEYS or W A S D.",0
+strHelp2    BYTE "*  Food      : +10 points and the snake grows.",0
+strHelp3    BYTE "$  Golden    : +50 points, but it vanishes quickly.",0
+strHelp4    BYTE "%  Poison    : -20 HP and the snake shrinks.",0
+strHelp5    BYTE "+  Heart     : +30 HP (health restored).",0
+strHelp6    BYTE "X  Blocks, walls and your own body cost 25 HP.",0
+strHelp7    BYTE "Health reaches 0 = GAME OVER.",0
+strHelp8    BYTE "Every 100 points = next level: faster + more blocks.",0
+strHelp9    BYTE "WRAP mode lets you pass through the outer walls.",0
+strHelp10   BYTE "P = Pause     R = Restart     Q = Back to menu",0
+strAnyKey   BYTE "Press any key to go back...",0
+
+lblScore    BYTE "SCORE  : ",0
+lblBest     BYTE "BEST   : ",0
+lblLevel    BYTE "LEVEL  : ",0
+lblLength   BYTE "LENGTH : ",0
+lblHealth   BYTE "HEALTH : ",0
+lblMode     BYTE "WALLS  : ",0
+lblDiff     BYTE "DIFF   : ",0
+lblGuide    BYTE "FOOD GUIDE",0
+symFood     BYTE "*",0
+symGold     BYTE "$",0
+symPoison   BYTE "%",0
+symHeart    BYTE "+",0
+symObs      BYTE "X",0
+txtFood     BYTE "Food     +10 pts, grow",0
+txtGold     BYTE "Golden   +50 pts (timed)",0
+txtPoison   BYTE "Poison   -20 HP, shrink",0
+txtHeart    BYTE "Heart    +30 HP",0
+txtObs      BYTE "Block    -25 HP",0
+txtCtl1     BYTE "Arrows / WASD : move",0
+txtCtl2     BYTE "P pause  R restart  Q menu",0
+
+msgHit      BYTE "OUCH!  -25 HP",0
+msgPoison   BYTE "POISON!  -20 HP",0
+msgHeal     BYTE "HEALED  +30 HP",0
+msgGold     BYTE "BONUS!  +50",0
+msgLevel    BYTE "LEVEL UP!",0
+
+strBlank    BYTE 28 DUP(' '),0
+strPad4     BYTE "    ",0
+
+str3        BYTE "3",0
+str2        BYTE "2",0
+str1        BYTE "1",0
+strGo       BYTE "GO!",0
+strPaused   BYTE "P A U S E D",0
+strPause1   BYTE "P = Resume",0
+strPause2   BYTE "R = Restart",0
+strPause3   BYTE "Q = Main menu",0
+strOver     BYTE "G A M E   O V E R",0
+strFinal    BYTE "Final score  : ",0
+strLvlRead  BYTE "Level        : ",0
+strLenRead  BYTE "Snake length : ",0
+strBestRead BYTE "Best score   : ",0
+strOver1    BYTE "R = Play again",0
+strOver2    BYTE "M = Main menu",0
+
+; ---- lookup tables ----------------------------------------------------------
+;  direction codes: 0 = up, 1 = right, 2 = down, 3 = left
+dxTab       SDWORD 0, 1, 0, -1
+dyTab       SDWORD -1, 0, 1, 0
+
+;  one entry per cell value (EMPTY, OBS, SNAKE, FOOD, GOLD, POISON, HEART)
+itemChars   BYTE ' ', 'X', 'o', '*', '$', '%', '+'
+itemColors  BYTE C_BLACK, C_BROWN, C_LGREEN, C_RED, C_YELLOW, C_MAGENTA, C_LCYAN
+
+;  snake body colour for levels 1..5
+bodyColors  BYTE C_LGREEN, C_LCYAN, C_LBLUE, C_LMAGENTA, C_LRED
+
+;  difficulty tables (index 0 = easy, 1 = medium, 2 = hard)
+baseTickTab DWORD 150, 110, 80          ; starting delay in ms
+stepTab     DWORD 12, 10, 8             ; delay removed per level
+diffNameTab DWORD OFFSET strEasy, OFFSET strMed, OFFSET strHard
+wallNameTab DWORD OFFSET strSolid, OFFSET strWrap
+
+;  obstacle table: 5 bytes per row = level, x, y, length, orientation(0=horiz,1=vert)
+OBS_ROWS    = 7
+obsTable    BYTE 2,  8,  5, 8, 0
+            BYTE 2, 24, 14, 8, 0
+            BYTE 3, 10, 12, 5, 1
+            BYTE 3, 29,  3, 5, 1
+            BYTE 4, 16,  9, 8, 0
+            BYTE 5,  4, 15, 6, 0
+            BYTE 5, 30,  8, 6, 0
+
+; ---- game arrays ------------------------------------------------------------
+snakeX      BYTE MAX_LEN DUP(0)        ; snakeX[0] / snakeY[0] = head
+snakeY      BYTE MAX_LEN DUP(0)
+grid        BYTE MAX_LEN DUP(0)        ; 2D play grid stored row by row
+
+; ---- game variables ---------------------------------------------------------
+score       DWORD 0
+bestScore   DWORD 0
+level       DWORD 1
+health      DWORD 100
+snakeLen    DWORD 3
+dirCur      DWORD 1                    ; direction of the last real move
+dirNext     DWORD 1                    ; direction requested by the player
+tickMs      DWORD 110
+diffLevel   DWORD 1                    ; 0 easy, 1 medium, 2 hard
+wrapMode    DWORD 0                    ; 0 solid walls, 1 wrap
+endReason   DWORD 0                    ; 0 playing, 1 dead, 2 menu, 3 restart
+hurtCd      DWORD 0                    ; hit cooldown (ticks without damage)
+bonusType   DWORD 0
+bonusX      DWORD 0
+bonusY      DWORD 0
+bonusTimer  DWORD 0
+spawnX      DWORD 0
+spawnY      DWORD 0
+newX        SDWORD 0
+newY        SDWORD 0
+msgTimer    DWORD 0
+readTries   DWORD 0
+
+; ==============================================================================
+;  CODE
+; ==============================================================================
+.code
+
+; ---- prototypes (needed for INVOKE) -----------------------------------------
+DrawCell     PROTO, pX:DWORD, pY:DWORD, pChar:DWORD, pColor:DWORD
+PrintAt      PROTO, pCol:DWORD, pRow:DWORD, pStr:DWORD, pColor:DWORD
+PrintNumAt   PROTO, pCol:DWORD, pRow:DWORD, pVal:DWORD, pColor:DWORD
+DrawBox      PROTO, pCol:DWORD, pRow:DWORD, pW:DWORD, pH:DWORD, pColor:DWORD
+CellOffset   PROTO, pX:DWORD, pY:DWORD
+GetCell      PROTO, pX:DWORD, pY:DWORD
+SetCell      PROTO, pX:DWORD, pY:DWORD, pVal:DWORD
+DrawItem     PROTO, pX:DWORD, pY:DWORD, pType:DWORD
+SpawnItem    PROTO, pType:DWORD
+TryPlaceObs  PROTO, pX:DWORD, pY:DWORD
+TakeDamage   PROTO, pAmount:DWORD
+SetMsg       PROTO, pStr:DWORD
+ShiftBody    PROTO, pCount:DWORD
+TrySetDir    PROTO, pNew:DWORD
+
+; ==============================================================================
+;  main  -  menu loop
+; ==============================================================================
+main PROC
+    call Randomize                  ; seed the random number generator
+MenuTop:
+    call DrawMenu
+    call ReadChar                   ; wait for a key, ASCII in AL
+    cmp  al, '1'
+    je   OptPlay
+    cmp  al, '2'
+    je   OptHelp
+    cmp  al, '3'
+    je   OptDiff
+    cmp  al, '4'
+    je   OptWall
+    cmp  al, '5'
+    je   OptExit
+    jmp  MenuTop
+OptPlay:
+    call PlayGame
+    jmp  MenuTop
+OptHelp:
+    call ShowInstructions
+    jmp  MenuTop
+OptDiff:                            ; cycle 0 -> 1 -> 2 -> 0
+    inc  diffLevel
+    cmp  diffLevel, 2
+    jbe  MenuTop
+    mov  diffLevel, 0
+    jmp  MenuTop
+OptWall:
+    xor  wrapMode, 1                ; toggle 0 <-> 1
+    jmp  MenuTop
+OptExit:
+    call ClearAll
+    exit
+main ENDP
+
+; ==============================================================================
+;  Small screen helpers
+; ==============================================================================
+
+; ClearAll : reset colour to light grey and clear the console
+ClearAll PROC USES eax
+    mov  eax, C_LGRAY
+    call SetTextColor
+    call Clrscr
+    ret
+ClearAll ENDP
+
+; PrintAt : write a string at (column,row) in a colour
+PrintAt PROC USES eax edx, pCol:DWORD, pRow:DWORD, pStr:DWORD, pColor:DWORD
+    mov  eax, pColor
+    call SetTextColor
+    mov  eax, pCol
+    mov  dl, al                     ; DL = column
+    mov  eax, pRow
+    mov  dh, al                     ; DH = row
+    call Gotoxy
+    mov  edx, pStr
+    call WriteString
+    ret
+PrintAt ENDP
+
+; PrintNumAt : write a number at (column,row); trailing spaces erase old digits
+PrintNumAt PROC USES eax edx, pCol:DWORD, pRow:DWORD, pVal:DWORD, pColor:DWORD
+    mov  eax, pColor
+    call SetTextColor
+    mov  eax, pCol
+    mov  dl, al
+    mov  eax, pRow
+    mov  dh, al
+    call Gotoxy
+    mov  eax, pVal
+    call WriteDec
+    mov  edx, OFFSET strPad4
+    call WriteString
+    ret
+PrintNumAt ENDP
+
+; DrawCell : draw one character at a FIELD position (0,0 = top-left cell)
+DrawCell PROC USES eax edx, pX:DWORD, pY:DWORD, pChar:DWORD, pColor:DWORD
+    mov  eax, pColor
+    call SetTextColor
+    mov  edx, pX
+    add  edx, ORG_X                 ; DL = screen column
+    mov  eax, pY
+    add  eax, ORG_Y
+    mov  dh, al                     ; DH = screen row
+    call Gotoxy
+    mov  eax, pChar
+    call WriteChar
+    ret
+DrawCell ENDP
+
+; DrawBox : fill a rectangle with spaces in a colour (used for pop-up boxes)
+DrawBox PROC USES eax ebx ecx edx, pCol:DWORD, pRow:DWORD, pW:DWORD, pH:DWORD, pColor:DWORD
+    mov  eax, pColor
+    call SetTextColor
+    mov  ebx, 0                     ; row counter
+BoxRow:
+    mov  eax, pCol
+    mov  dl, al
+    mov  eax, pRow
+    add  eax, ebx
+    mov  dh, al
+    call Gotoxy
+    mov  ecx, pW
+BoxCol:
+    mov  al, ' '
+    call WriteChar
+    dec  ecx
+    jnz  BoxCol
+    inc  ebx
+    cmp  ebx, pH
+    jl   BoxRow
+    ret
+DrawBox ENDP
+
+; ParkCursor : move the blinking cursor out of the way
+ParkCursor PROC USES edx
+    mov  dl, 0
+    mov  dh, ORG_Y + BOARD_H + 2
+    call Gotoxy
+    ret
+ParkCursor ENDP
+
+; ==============================================================================
+;  2D grid helpers   (offset = row * 40 + column)
+; ==============================================================================
+
+; CellOffset : returns EAX = pY*40 + pX.  40 = 32 + 8, so we use two shifts.
+CellOffset PROC USES ebx, pX:DWORD, pY:DWORD
+    mov  eax, pY
+    mov  ebx, eax
+    shl  eax, 5                     ; pY * 32
+    shl  ebx, 3                     ; pY * 8
+    add  eax, ebx                   ; pY * 40
+    add  eax, pX
+    ret
+CellOffset ENDP
+
+; GetCell : returns EAX = value stored in grid at (pX,pY)
+GetCell PROC USES esi, pX:DWORD, pY:DWORD
+    INVOKE CellOffset, pX, pY
+    mov  esi, OFFSET grid
+    movzx eax, BYTE PTR [esi + eax]
+    ret
+GetCell ENDP
+
+; SetCell : store pVal in the grid at (pX,pY)
+SetCell PROC USES eax esi, pX:DWORD, pY:DWORD, pVal:DWORD
+    INVOKE CellOffset, pX, pY
+    mov  esi, OFFSET grid
+    add  esi, eax
+    mov  eax, pVal
+    mov  [esi], al
+    ret
+SetCell ENDP
+
+; DrawItem : draw whatever a cell value looks like (snake colour follows level)
+DrawItem PROC USES eax ebx edx, pX:DWORD, pY:DWORD, pType:DWORD
+    mov  ebx, pType
+    movzx eax, BYTE PTR itemChars[ebx]
+    movzx edx, BYTE PTR itemColors[ebx]
+    cmp  ebx, CELL_SNAKE
+    jne  ItemDraw
+    mov  ebx, level
+    dec  ebx
+    movzx edx, BYTE PTR bodyColors[ebx]
+ItemDraw:
+    INVOKE DrawCell, pX, pY, eax, edx
+    ret
+DrawItem ENDP
+
+; DrawHead : draw the snake head
+DrawHead PROC USES eax ebx
+    movzx eax, BYTE PTR snakeX
+    movzx ebx, BYTE PTR snakeY
+    INVOKE DrawCell, eax, ebx, '@', C_WHITE
+    ret
+DrawHead ENDP
+
+; RedrawField : redraw every cell of the grid from the array
+RedrawField PROC USES eax
+    LOCAL rx:DWORD, ry:DWORD
+    mov  ry, 0
+RfRow:
+    mov  rx, 0
+RfCol:
+    INVOKE GetCell, rx, ry
+    INVOKE DrawItem, rx, ry, eax
+    inc  rx
+    cmp  rx, BOARD_W
+    jl   RfCol
+    inc  ry
+    cmp  ry, BOARD_H
+    jl   RfRow
+    call DrawHead
+    ret
+RedrawField ENDP
+
+; ==============================================================================
+;  Menu and instructions
+; ==============================================================================
+DrawMenu PROC USES eax ebx edx
+    call ClearAll
+    INVOKE PrintAt, 14, 3, OFFSET strTitle, C_YELLOW
+    INVOKE PrintAt, 14, 4, OFFSET strUnder, C_BROWN
+    INVOKE PrintAt, 12, 7,  OFFSET strMenu1, C_WHITE
+    INVOKE PrintAt, 12, 8,  OFFSET strMenu2, C_WHITE
+    INVOKE PrintAt, 12, 9,  OFFSET strMenu3, C_WHITE
+    INVOKE PrintAt, 12, 10, OFFSET strMenu4, C_WHITE
+    INVOKE PrintAt, 12, 11, OFFSET strMenu5, C_WHITE
+    mov  ebx, diffLevel
+    mov  edx, diffNameTab[ebx*4]
+    INVOKE PrintAt, 31, 9, edx, C_LCYAN
+    mov  ebx, wrapMode
+    mov  edx, wallNameTab[ebx*4]
+    INVOKE PrintAt, 31, 10, edx, C_LCYAN
+    INVOKE PrintAt, 12, 14, OFFSET strBestLbl, C_LGREEN
+    INVOKE PrintNumAt, 38, 14, bestScore, C_YELLOW
+    INVOKE PrintAt, 12, 17, OFFSET strChoose, C_GRAY
+    call ParkCursor
+    ret
+DrawMenu ENDP
+
+ShowInstructions PROC USES eax
+    call ClearAll
+    INVOKE PrintAt, 5, 2,  OFFSET strHelpHdr, C_YELLOW
+    INVOKE PrintAt, 5, 4,  OFFSET strHelp1,  C_WHITE
+    INVOKE PrintAt, 5, 6,  OFFSET strHelp2,  C_LRED
+    INVOKE PrintAt, 5, 7,  OFFSET strHelp3,  C_YELLOW
+    INVOKE PrintAt, 5, 8,  OFFSET strHelp4,  C_LMAGENTA
+    INVOKE PrintAt, 5, 9,  OFFSET strHelp5,  C_LCYAN
+    INVOKE PrintAt, 5, 10, OFFSET strHelp6,  C_BROWN
+    INVOKE PrintAt, 5, 12, OFFSET strHelp7,  C_WHITE
+    INVOKE PrintAt, 5, 13, OFFSET strHelp8,  C_WHITE
+    INVOKE PrintAt, 5, 14, OFFSET strHelp9,  C_WHITE
+    INVOKE PrintAt, 5, 16, OFFSET strHelp10, C_LGREEN
+    INVOKE PrintAt, 5, 20, OFFSET strAnyKey, C_GRAY
+    call ParkCursor
+    call ReadChar
+    ret
+ShowInstructions ENDP
+
+; ==============================================================================
+;  PlayGame : one session (handles restart / replay)
+; ==============================================================================
+PlayGame PROC
+NewRound:
+    call InitGame
+    call DrawStatic
+    call RedrawField
+    call UpdatePanel
+    call Countdown
+    call GameLoop
+    cmp  endReason, 3               ; R pressed -> restart
+    je   NewRound
+    cmp  endReason, 2               ; Q pressed -> back to menu
+    je   BackToMenu
+    call GameOverScreen             ; returns EAX = 1 replay, 0 menu
+    cmp  eax, 1
+    je   NewRound
+BackToMenu:
+    ret
+PlayGame ENDP
+
+; ==============================================================================
+;  InitGame : reset every variable and the arrays
+; ==============================================================================
+InitGame PROC USES eax ecx edi
+    cld
+    mov  edi, OFFSET grid           ; clear the whole grid with STOSB
+    mov  ecx, MAX_LEN
+    mov  al, CELL_EMPTY
+    rep  stosb
+
+    mov  score, 0
+    mov  level, 1
+    mov  health, MAX_HEALTH
+    mov  snakeLen, 3
+    mov  dirCur, 1                  ; start moving right
+    mov  dirNext, 1
+    mov  hurtCd, 0
+    mov  bonusType, 0
+    mov  msgTimer, 0
+    mov  endReason, 0
+
+    mov  snakeX[0], START_X
+    mov  snakeY[0], START_Y
+    mov  snakeX[1], START_X - 1
+    mov  snakeY[1], START_Y
+    mov  snakeX[2], START_X - 2
+    mov  snakeY[2], START_Y
+    INVOKE SetCell, START_X,     START_Y, CELL_SNAKE
+    INVOKE SetCell, START_X - 1, START_Y, CELL_SNAKE
+    INVOKE SetCell, START_X - 2, START_Y, CELL_SNAKE
+
+    call ComputeTick
+    INVOKE SpawnItem, CELL_FOOD     ; first food
+    ret
+InitGame ENDP
+
+; ComputeTick : tickMs = base[difficulty] - (level-1) * step[difficulty]
+ComputeTick PROC USES eax ebx edx
+    mov  ebx, diffLevel
+    mov  eax, level
+    dec  eax
+    mul  stepTab[ebx*4]             ; EAX = (level-1) * step
+    mov  edx, baseTickTab[ebx*4]
+    sub  edx, eax
+    cmp  edx, MIN_TICK
+    jge  TickOk
+    mov  edx, MIN_TICK
+TickOk:
+    mov  tickMs, edx
+    ret
+ComputeTick ENDP
+
+; ==============================================================================
+;  DrawStatic : border, panel labels, legend
+; ==============================================================================
+DrawStatic PROC USES eax ebx edx
+    LOCAL i:DWORD
+    call ClearAll
+    INVOKE PrintAt, ORG_X, 0, OFFSET strTitle, C_YELLOW
+
+    mov  i, -1                      ; top and bottom border
+HBorder:
+    INVOKE DrawCell, i, -1,      '#', C_GRAY
+    INVOKE DrawCell, i, BOARD_H, '#', C_GRAY
+    inc  i
+    cmp  i, BOARD_W
+    jle  HBorder
+
+    mov  i, 0                       ; left and right border
+VBorder:
+    INVOKE DrawCell, -1,      i, '#', C_GRAY
+    INVOKE DrawCell, BOARD_W, i, '#', C_GRAY
+    inc  i
+    cmp  i, BOARD_H
+    jl   VBorder
+
+    INVOKE PrintAt, PANEL_X, 3,  OFFSET lblScore,  C_GRAY
+    INVOKE PrintAt, PANEL_X, 4,  OFFSET lblBest,   C_GRAY
+    INVOKE PrintAt, PANEL_X, 5,  OFFSET lblLevel,  C_GRAY
+    INVOKE PrintAt, PANEL_X, 6,  OFFSET lblLength, C_GRAY
+    INVOKE PrintAt, PANEL_X, 8,  OFFSET lblHealth, C_GRAY
+    INVOKE PrintAt, PANEL_X, 10, OFFSET lblMode,   C_GRAY
+    INVOKE PrintAt, PANEL_X, 11, OFFSET lblDiff,   C_GRAY
+
+    mov  ebx, wrapMode
+    mov  edx, wallNameTab[ebx*4]
+    INVOKE PrintAt, VAL_X, 10, edx, C_LCYAN
+    mov  ebx, diffLevel
+    mov  edx, diffNameTab[ebx*4]
+    INVOKE PrintAt, VAL_X, 11, edx, C_LCYAN
+
+    INVOKE PrintAt, PANEL_X,     13, OFFSET lblGuide,  C_WHITE
+    INVOKE PrintAt, PANEL_X,     14, OFFSET symFood,   C_RED
+    INVOKE PrintAt, PANEL_X + 3, 14, OFFSET txtFood,   C_GRAY
+    INVOKE PrintAt, PANEL_X,     15, OFFSET symGold,   C_YELLOW
+    INVOKE PrintAt, PANEL_X + 3, 15, OFFSET txtGold,   C_GRAY
+    INVOKE PrintAt, PANEL_X,     16, OFFSET symPoison, C_MAGENTA
+    INVOKE PrintAt, PANEL_X + 3, 16, OFFSET txtPoison, C_GRAY
+    INVOKE PrintAt, PANEL_X,     17, OFFSET symHeart,  C_LCYAN
+    INVOKE PrintAt, PANEL_X + 3, 17, OFFSET txtHeart,  C_GRAY
+    INVOKE PrintAt, PANEL_X,     18, OFFSET symObs,    C_BROWN
+    INVOKE PrintAt, PANEL_X + 3, 18, OFFSET txtObs,    C_GRAY
+
+    INVOKE PrintAt, PANEL_X, 22, OFFSET txtCtl1, C_LGRAY
+    INVOKE PrintAt, PANEL_X, 23, OFFSET txtCtl2, C_LGRAY
+    ret
+DrawStatic ENDP
+
+; Countdown : 3 - 2 - 1 - GO!
+Countdown PROC USES eax
+    INVOKE DrawBox,  ORG_X + 15, ORG_Y + 8, 10, 3, BOX_BLUE
+    INVOKE PrintAt,  ORG_X + 19, ORG_Y + 9, OFFSET str3, BOX_BLUE
+    call ParkCursor
+    mov  eax, 700
+    call Delay
+    INVOKE PrintAt,  ORG_X + 19, ORG_Y + 9, OFFSET str2, BOX_BLUE
+    call ParkCursor
+    mov  eax, 700
+    call Delay
+    INVOKE PrintAt,  ORG_X + 19, ORG_Y + 9, OFFSET str1, BOX_BLUE
+    call ParkCursor
+    mov  eax, 700
+    call Delay
+    INVOKE PrintAt,  ORG_X + 18, ORG_Y + 9, OFFSET strGo, BOX_BLUE
+    call ParkCursor
+    mov  eax, 500
+    call Delay
+    call RedrawField                ; wipe the box
+    ret
+Countdown ENDP
+
+; ==============================================================================
+;  GameLoop : delay -> input -> move -> bonus -> panel
+; ==============================================================================
+GameLoop PROC USES eax
+    mov  endReason, 0
+LoopTop:
+    mov  eax, tickMs
+    call Delay
+    call ReadInput
+    cmp  endReason, 0
+    jne  LoopEnd
+    call StepSnake
+    cmp  endReason, 0
+    jne  LoopFinal
+    call UpdateBonus
+LoopFinal:
+    call UpdatePanel
+    cmp  endReason, 0
+    je   LoopTop
+LoopEnd:
+    ret
+GameLoop ENDP
+
+; ==============================================================================
+;  Keyboard
+; ==============================================================================
+
+; TrySetDir : accept a new direction unless it is the exact opposite
+TrySetDir PROC USES eax, pNew:DWORD
+    mov  eax, dirCur
+    add  eax, 2
+    and  eax, 3                     ; (dir + 2) AND 3 = opposite direction
+    cmp  eax, pNew
+    je   SameDir
+    mov  eax, pNew
+    mov  dirNext, eax
+SameDir:
+    ret
+TrySetDir ENDP
+
+; ReadInput : read every key waiting in the keyboard buffer
+ReadInput PROC USES eax ebx edx
+    mov  readTries, 4               ; a few empty reads in a row = nothing more waiting
+InLoop:
+    call ReadKey                    ; ZF = 1 when no key is waiting
+    jnz  GotKey
+    dec  readTries
+    jnz  InLoop
+    jmp  InDone
+GotKey:
+    cmp  dx, K_UP
+    je   KeyUp
+    cmp  dx, K_RIGHT
+    je   KeyRight
+    cmp  dx, K_DOWN
+    je   KeyDown
+    cmp  dx, K_LEFT
+    je   KeyLeft
+    cmp  al, 'w'
+    je   KeyUp
+    cmp  al, 'W'
+    je   KeyUp
+    cmp  al, 'd'
+    je   KeyRight
+    cmp  al, 'D'
+    je   KeyRight
+    cmp  al, 's'
+    je   KeyDown
+    cmp  al, 'S'
+    je   KeyDown
+    cmp  al, 'a'
+    je   KeyLeft
+    cmp  al, 'A'
+    je   KeyLeft
+    cmp  al, 'p'
+    je   KeyPause
+    cmp  al, 'P'
+    je   KeyPause
+    cmp  al, 'r'
+    je   KeyRestart
+    cmp  al, 'R'
+    je   KeyRestart
+    cmp  al, 'q'
+    je   KeyQuit
+    cmp  al, 'Q'
+    je   KeyQuit
+    cmp  al, 27                     ; ESC
+    je   KeyQuit
+    jmp  InLoop
+KeyUp:
+    INVOKE TrySetDir, 0
+    jmp  InLoop
+KeyRight:
+    INVOKE TrySetDir, 1
+    jmp  InLoop
+KeyDown:
+    INVOKE TrySetDir, 2
+    jmp  InLoop
+KeyLeft:
+    INVOKE TrySetDir, 3
+    jmp  InLoop
+KeyPause:
+    call PauseGame
+    cmp  endReason, 0
+    jne  InDone
+    jmp  InLoop
+KeyRestart:
+    mov  endReason, 3
+    jmp  InDone
+KeyQuit:
+    mov  endReason, 2
+InDone:
+    ret
+ReadInput ENDP
+
+; PauseGame : show a pause box and wait for P / R / Q
+PauseGame PROC USES eax
+    INVOKE DrawBox,  ORG_X + 10, ORG_Y + 6, 20, 7, BOX_BLUE
+    INVOKE PrintAt,  ORG_X + 14, ORG_Y + 7,  OFFSET strPaused, BOX_BLUE
+    INVOKE PrintAt,  ORG_X + 14, ORG_Y + 9,  OFFSET strPause1, BOX_BLUE
+    INVOKE PrintAt,  ORG_X + 14, ORG_Y + 10, OFFSET strPause2, BOX_BLUE
+    INVOKE PrintAt,  ORG_X + 14, ORG_Y + 11, OFFSET strPause3, BOX_BLUE
+    call ParkCursor
+PauseWait:
+    call ReadChar
+    cmp  al, 'p'
+    je   PauseResume
+    cmp  al, 'P'
+    je   PauseResume
+    cmp  al, 'r'
+    je   PauseRestart
+    cmp  al, 'R'
+    je   PauseRestart
+    cmp  al, 'q'
+    je   PauseQuit
+    cmp  al, 'Q'
+    je   PauseQuit
+    jmp  PauseWait
+PauseResume:
+    call RedrawField                ; wipe the pause box
+    jmp  PauseDone
+PauseRestart:
+    mov  endReason, 3
+    jmp  PauseDone
+PauseQuit:
+    mov  endReason, 2
+PauseDone:
+    ret
+PauseGame ENDP
+
+; ==============================================================================
+;  StepSnake : move the snake one cell
+; ==============================================================================
+StepSnake PROC USES eax ebx ecx edx esi edi
+    LOCAL v:DWORD, grow:DWORD, tailX:DWORD, tailY:DWORD
+
+    cmp  hurtCd, 0                  ; count down the hit cooldown
+    je   NoCooldown
+    dec  hurtCd
+NoCooldown:
+    mov  grow, 0
+
+    ; ---- where does the head want to go? ----
+    mov  ebx, dirNext
+    movzx eax, BYTE PTR snakeX
+    add  eax, dxTab[ebx*4]
+    mov  newX, eax
+    movzx eax, BYTE PTR snakeY
+    add  eax, dyTab[ebx*4]
+    mov  newY, eax
+
+    ; ---- field edges: block, or wrap round in WRAP mode ----
+    cmp  newX, 0
+    jl   OutLeft
+    cmp  newX, BOARD_W
+    jge  OutRight
+    cmp  newY, 0
+    jl   OutTop
+    cmp  newY, BOARD_H
+    jge  OutBottom
+    jmp  InsideField
+OutLeft:
+    cmp  wrapMode, 0
+    je   Blocked
+    mov  newX, BOARD_W - 1
+    jmp  InsideField
+OutRight:
+    cmp  wrapMode, 0
+    je   Blocked
+    mov  newX, 0
+    jmp  InsideField
+OutTop:
+    cmp  wrapMode, 0
+    je   Blocked
+    mov  newY, BOARD_H - 1
+    jmp  InsideField
+OutBottom:
+    cmp  wrapMode, 0
+    je   Blocked
+    mov  newY, 0
+
+InsideField:
+    INVOKE GetCell, newX, newY      ; what is in the target cell?
+    mov  v, eax
+    cmp  eax, CELL_OBS
+    je   Blocked
+    cmp  eax, CELL_SNAKE
+    jne  CellOk
+    ; the only snake cell we may enter is the tail (it moves away this tick)
+    mov  ebx, snakeLen
+    dec  ebx
+    movzx ecx, BYTE PTR snakeX[ebx]
+    cmp  ecx, newX
+    jne  Blocked
+    movzx ecx, BYTE PTR snakeY[ebx]
+    cmp  ecx, newY
+    jne  Blocked
+    mov  v, CELL_EMPTY
+CellOk:
+
+    ; ---- the move is allowed ----
+    mov  eax, dirNext
+    mov  dirCur, eax
+
+    mov  ebx, snakeLen              ; remember the tail position
+    dec  ebx
+    movzx eax, BYTE PTR snakeX[ebx]
+    mov  tailX, eax
+    movzx eax, BYTE PTR snakeY[ebx]
+    mov  tailY, eax
+
+    cmp  v, CELL_FOOD               ; food and golden food make the snake grow
+    je   SetGrow
+    cmp  v, CELL_GOLD
+    jne  GrowDecided
+SetGrow:
+    mov  grow, 1
+GrowDecided:
+
+    cmp  grow, 0                    ; erase the tail unless growing
+    jne  KeepTail
+    INVOKE SetCell,  tailX, tailY, CELL_EMPTY
+    INVOKE DrawItem, tailX, tailY, CELL_EMPTY
+KeepTail:
+
+    movzx eax, BYTE PTR snakeX      ; the old head becomes a body segment
+    movzx ebx, BYTE PTR snakeY
+    INVOKE DrawItem, eax, ebx, CELL_SNAKE
+
+    mov  eax, snakeLen              ; shift the body arrays (string primitives)
+    cmp  grow, 0
+    jne  DoShift
+    dec  eax
+DoShift:
+    INVOKE ShiftBody, eax
+
+    mov  eax, newX                  ; write the new head
+    mov  snakeX[0], al
+    mov  eax, newY
+    mov  snakeY[0], al
+    INVOKE SetCell, newX, newY, CELL_SNAKE
+    call DrawHead
+
+    ; ---- what did we step on? ----
+    mov  eax, v
+    cmp  eax, CELL_FOOD
+    je   EatFood
+    cmp  eax, CELL_GOLD
+    je   EatGold
+    cmp  eax, CELL_POISON
+    je   EatPoison
+    cmp  eax, CELL_HEART
+    je   EatHeart
+    jmp  CheckLevel
+
+EatFood:
+    inc  snakeLen
+    add  score, 10
+    INVOKE SpawnItem, CELL_FOOD
+    jmp  CheckLevel
+
+EatGold:
+    inc  snakeLen
+    add  score, 50
+    mov  bonusType, 0
+    INVOKE SetMsg, OFFSET msgGold
+    jmp  CheckLevel
+
+EatPoison:
+    mov  bonusType, 0
+    INVOKE TakeDamage, POISON_DAMAGE
+    INVOKE SetMsg, OFFSET msgPoison
+    mov  ecx, 2                     ; shrink by up to 2 segments (minimum length 3)
+ShrinkLoop:
+    cmp  snakeLen, 3
+    jbe  CheckLevel
+    mov  ebx, snakeLen
+    dec  ebx
+    movzx eax, BYTE PTR snakeX[ebx]
+    movzx edx, BYTE PTR snakeY[ebx]
+    INVOKE SetCell,  eax, edx, CELL_EMPTY
+    INVOKE DrawItem, eax, edx, CELL_EMPTY
+    dec  snakeLen
+    dec  ecx
+    jnz  ShrinkLoop
+    jmp  CheckLevel
+
+EatHeart:
+    mov  bonusType, 0
+    mov  eax, health
+    add  eax, HEAL_AMOUNT
+    cmp  eax, MAX_HEALTH
+    jbe  HealOk
+    mov  eax, MAX_HEALTH
+HealOk:
+    mov  health, eax
+    INVOKE SetMsg, OFFSET msgHeal
+
+CheckLevel:
+    cmp  endReason, 0               ; already dead (poison)?
+    jne  StepDone
+    mov  eax, score                 ; new level = score / 100 + 1 (max 5)
+    xor  edx, edx
+    mov  ebx, SCORE_PER_LEVEL
+    div  ebx
+    inc  eax
+    cmp  eax, MAX_LEVEL
+    jbe  LevelOk
+    mov  eax, MAX_LEVEL
+LevelOk:
+    cmp  eax, level
+    jbe  StepDone
+    mov  level, eax                 ; ---- LEVEL UP ----
+    call ComputeTick
+    call PlaceObstacles
+    call RedrawField                ; new obstacles + new snake colour
+    INVOKE SetMsg, OFFSET msgLevel
+    jmp  StepDone
+
+Blocked:                            ; wall, block or own body
+    cmp  hurtCd, 0
+    jne  StepDone                   ; still in the no-damage cooldown
+    mov  hurtCd, 4
+    INVOKE TakeDamage, HIT_DAMAGE
+    INVOKE SetMsg, OFFSET msgHit
+StepDone:
+    ret
+StepSnake ENDP
+
+; ShiftBody : copy snakeX/snakeY elements [0..count-1] up to [1..count]
+;             (backwards copy: STD + REP MOVSB, because the ranges overlap)
+ShiftBody PROC USES eax ecx esi edi, pCount:DWORD
+    mov  ecx, pCount
+    jecxz ShiftDone
+    std
+    mov  esi, OFFSET snakeX
+    add  esi, pCount
+    dec  esi                        ; ESI -> snakeX[count-1]
+    mov  edi, esi
+    inc  edi                        ; EDI -> snakeX[count]
+    rep  movsb
+    mov  esi, OFFSET snakeY
+    add  esi, pCount
+    dec  esi
+    mov  edi, esi
+    inc  edi
+    mov  ecx, pCount
+    rep  movsb
+    cld
+ShiftDone:
+    ret
+ShiftBody ENDP
+
+; TakeDamage : health -= pAmount (never below 0); health 0 ends the game
+TakeDamage PROC USES eax, pAmount:DWORD
+    mov  eax, health
+    sub  eax, pAmount
+    jns  DmgOk
+    xor  eax, eax
+DmgOk:
+    mov  health, eax
+    cmp  eax, 0
+    jne  DmgDone
+    mov  endReason, 1
+DmgDone:
+    ret
+TakeDamage ENDP
+
+; ==============================================================================
+;  Items, bonus and obstacles
+; ==============================================================================
+
+; SpawnItem : put an item of type pType on a random EMPTY cell and draw it
+;             (the chosen position is left in spawnX / spawnY)
+SpawnItem PROC USES eax, pType:DWORD
+SpawnRetry:
+    mov  eax, BOARD_W
+    call RandomRange
+    mov  spawnX, eax
+    mov  eax, BOARD_H
+    call RandomRange
+    mov  spawnY, eax
+    INVOKE GetCell, spawnX, spawnY
+    cmp  eax, CELL_EMPTY
+    jne  SpawnRetry
+    INVOKE SetCell,  spawnX, spawnY, pType
+    INVOKE DrawItem, spawnX, spawnY, pType
+    ret
+SpawnItem ENDP
+
+; UpdateBonus : expire the current bonus item, or maybe spawn a new one
+UpdateBonus PROC USES eax
+    cmp  bonusType, 0
+    je   MaybeSpawn
+    dec  bonusTimer
+    jnz  BonusDone
+    INVOKE SetCell,  bonusX, bonusY, CELL_EMPTY     ; time is up: remove it
+    INVOKE DrawItem, bonusX, bonusY, CELL_EMPTY
+    mov  bonusType, 0
+    jmp  BonusDone
+MaybeSpawn:
+    mov  eax, 100
+    call RandomRange
+    cmp  eax, BONUS_CHANCE
+    jae  BonusDone
+    mov  eax, 100                   ; choose a type: 45% gold, 35% poison, 20% heart
+    call RandomRange
+    cmp  eax, 45
+    jb   PickGold
+    cmp  eax, 80
+    jb   PickPoison
+    mov  eax, CELL_HEART
+    jmp  DoBonusSpawn
+PickGold:
+    mov  eax, CELL_GOLD
+    jmp  DoBonusSpawn
+PickPoison:
+    mov  eax, CELL_POISON
+DoBonusSpawn:
+    mov  bonusType, eax
+    INVOKE SpawnItem, eax
+    mov  eax, spawnX
+    mov  bonusX, eax
+    mov  eax, spawnY
+    mov  bonusY, eax
+    mov  bonusTimer, BONUS_LIFE
+BonusDone:
+    ret
+UpdateBonus ENDP
+
+; PlaceObstacles : place every table row whose level <= current level
+PlaceObstacles PROC USES eax ebx ecx esi
+    LOCAL ox:DWORD, oy:DWORD
+    mov  esi, OFFSET obsTable
+    mov  ecx, OBS_ROWS
+ObsRow:
+    movzx eax, BYTE PTR [esi]       ; level of this row
+    cmp  eax, level
+    ja   ObsNextRow
+    movzx eax, BYTE PTR [esi + 1]
+    mov  ox, eax
+    movzx eax, BYTE PTR [esi + 2]
+    mov  oy, eax
+    movzx ebx, BYTE PTR [esi + 3]   ; length
+ObsSeg:
+    cmp  ebx, 0
+    je   ObsNextRow
+    INVOKE TryPlaceObs, ox, oy
+    cmp  BYTE PTR [esi + 4], 0      ; 0 = horizontal, 1 = vertical
+    jne  ObsVert
+    inc  ox
+    jmp  ObsStepped
+ObsVert:
+    inc  oy
+ObsStepped:
+    dec  ebx
+    jmp  ObsSeg
+ObsNextRow:
+    add  esi, 5
+    dec  ecx
+    jnz  ObsRow
+    ret
+PlaceObstacles ENDP
+
+; TryPlaceObs : place one obstacle block if the cell is empty and not near the head
+TryPlaceObs PROC USES eax, pX:DWORD, pY:DWORD
+    movzx eax, BYTE PTR snakeX
+    sub  eax, pX
+    jns  AbsX
+    neg  eax
+AbsX:
+    cmp  eax, 3
+    jg   FarEnough                  ; more than 3 columns away: fine
+    movzx eax, BYTE PTR snakeY
+    sub  eax, pY
+    jns  AbsY
+    neg  eax
+AbsY:
+    cmp  eax, 3
+    jle  ObsSkip                    ; too close to the head: skip this block
+FarEnough:
+    INVOKE GetCell, pX, pY
+    cmp  eax, CELL_EMPTY
+    jne  ObsSkip
+    INVOKE SetCell,  pX, pY, CELL_OBS
+    INVOKE DrawItem, pX, pY, CELL_OBS
+ObsSkip:
+    ret
+TryPlaceObs ENDP
+
+; ==============================================================================
+;  Panel (score, best, level, length, health bar, message line)
+; ==============================================================================
+SetMsg PROC USES eax, pStr:DWORD
+    INVOKE PrintAt, PANEL_X, MSG_ROW, OFFSET strBlank, C_BLACK
+    INVOKE PrintAt, PANEL_X, MSG_ROW, pStr, C_YELLOW
+    mov  msgTimer, 25
+    ret
+SetMsg ENDP
+
+UpdatePanel PROC USES eax ebx ecx edx
+    LOCAL filled:DWORD
+    mov  eax, score                 ; keep the best score up to date
+    cmp  eax, bestScore
+    jbe  NoNewBest
+    mov  bestScore, eax
+NoNewBest:
+    INVOKE PrintNumAt, VAL_X, 3, score,     C_WHITE
+    INVOKE PrintNumAt, VAL_X, 4, bestScore, C_LCYAN
+    INVOKE PrintNumAt, VAL_X, 5, level,     C_YELLOW
+    INVOKE PrintNumAt, VAL_X, 6, snakeLen,  C_LGREEN
+
+    mov  eax, health                ; filled blocks = ceil(health / 10)
+    add  eax, 9
+    xor  edx, edx
+    mov  ebx, 10
+    div  ebx
+    mov  filled, eax
+
+    mov  eax, C_LGREEN              ; bar colour depends on health
+    cmp  health, 60
+    jg   BarColour
+    mov  eax, C_YELLOW
+    cmp  health, 30
+    jg   BarColour
+    mov  eax, C_LRED
+BarColour:
+    call SetTextColor
+    mov  dl, VAL_X
+    mov  dh, 8
+    call Gotoxy
+    mov  al, '['
+    call WriteChar
+    mov  ecx, 1
+BarLoop:
+    cmp  ecx, filled
+    ja   BarEmpty
+    mov  al, '#'
+    jmp  BarPut
+BarEmpty:
+    mov  al, '-'
+BarPut:
+    call WriteChar
+    inc  ecx
+    cmp  ecx, 10
+    jbe  BarLoop
+    mov  al, ']'
+    call WriteChar
+    INVOKE PrintNumAt, VAL_X + 13, 8, health, C_WHITE
+
+    cmp  msgTimer, 0                ; clear the message line when its time is up
+    je   NoMsg
+    dec  msgTimer
+    jnz  NoMsg
+    INVOKE PrintAt, PANEL_X, MSG_ROW, OFFSET strBlank, C_BLACK
+NoMsg:
+    call ParkCursor
+    ret
+UpdatePanel ENDP
+
+; ==============================================================================
+;  Game over screen   (returns EAX = 1 play again, 0 main menu)
+; ==============================================================================
+GameOverScreen PROC USES ebx edx
+    mov  eax, score
+    cmp  eax, bestScore
+    jbe  GoDraw
+    mov  bestScore, eax
+GoDraw:
+    INVOKE DrawBox, ORG_X + 5, ORG_Y + 4, 30, 11, BOX_RED
+    INVOKE PrintAt, ORG_X + 11, ORG_Y + 5, OFFSET strOver, BOX_RED
+    INVOKE PrintAt, ORG_X + 8,  ORG_Y + 7,  OFFSET strFinal,    BOX_RED
+    INVOKE PrintNumAt, ORG_X + 23, ORG_Y + 7,  score,     BOX_RED
+    INVOKE PrintAt, ORG_X + 8,  ORG_Y + 8,  OFFSET strLvlRead,  BOX_RED
+    INVOKE PrintNumAt, ORG_X + 23, ORG_Y + 8,  level,     BOX_RED
+    INVOKE PrintAt, ORG_X + 8,  ORG_Y + 9,  OFFSET strLenRead,  BOX_RED
+    INVOKE PrintNumAt, ORG_X + 23, ORG_Y + 9,  snakeLen,  BOX_RED
+    INVOKE PrintAt, ORG_X + 8,  ORG_Y + 10, OFFSET strBestRead, BOX_RED
+    INVOKE PrintNumAt, ORG_X + 23, ORG_Y + 10, bestScore, BOX_RED
+    INVOKE PrintAt, ORG_X + 8,  ORG_Y + 12, OFFSET strOver1, BOX_RED
+    INVOKE PrintAt, ORG_X + 8,  ORG_Y + 13, OFFSET strOver2, BOX_RED
+    call ParkCursor
+GoWait:
+    call ReadChar
+    cmp  al, 'r'
+    je   GoReplay
+    cmp  al, 'R'
+    je   GoReplay
+    cmp  al, 'm'
+    je   GoMenu
+    cmp  al, 'M'
+    je   GoMenu
+    cmp  al, 27
+    je   GoMenu
+    jmp  GoWait
+GoReplay:
+    mov  eax, 1
+    jmp  GoDone
+GoMenu:
+    mov  eax, 0
+GoDone:
+    ret
+GameOverScreen ENDP
+
+
+END main
